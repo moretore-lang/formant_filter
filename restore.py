@@ -32,6 +32,7 @@ import numpy as np
 import librosa
 import soundfile as sf
 from scipy.ndimage import maximum_filter1d, gaussian_filter1d
+from scipy.signal import get_window
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -80,11 +81,36 @@ def harmonic_gate(f0, nb, nt, sr, n_fft, width_frac=0.45):
     return G
 
 
+def frame_envelopes(y, sr, n_fft, hop_length, order=24):
+    """LPC-огибающая каждого кадра STFT (center=True), линейная, nb×nt.
+
+    All-pole прогноз САМОГО кадра по его сигналу: модель проходит сквозь
+    узкие провалы (формантный пик сидит «в плечах») и возвращает форму
+    форманта без временно́го заимствования — переходы и буквы не смазываются.
+    Масштаб (уровень кадра) задаётся уцелевшими бинами при заливке.
+    """
+    nb = n_fft // 2 + 1
+    pad = np.pad(y, n_fft // 2)
+    nt = len(y) // hop_length + 1
+    win = get_window('hann', n_fft, fftbins=True)
+    z = np.exp(-1j * np.linspace(0.0, np.pi, nb))
+    env = np.empty((nb, nt))
+    for t in range(nt):
+        seg = pad[t * hop_length:t * hop_length + n_fft] * win
+        if np.max(np.abs(seg)) < 1e-10:
+            env[:, t] = 0.0
+            continue
+        a = librosa.lpc(seg, order=order)
+        env[:, t] = 1.0 / (np.abs(np.polyval(a, z)) + EPS)
+    return env
+
+
 def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                       band_taper_oct=1.0, sr=44100, gate_db=-60.0,
                       harm_gate=None,
                       qmask_gate_db=None, qmask_tmask=64,
-                      p90_cap_db=None, p90_pct=90, taper_hi=2.0):
+                      p90_cap_db=None, p90_pct=90, taper_hi=2.0,
+                      env=None, env_mode='replace', cep_smooth=None):
     """
     Провал заполняется локальным максимумом по времени.
 
@@ -101,6 +127,14 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                      перцентиль УЦЕЛЕВШИХ бинов) + маржа p90_cap_db, дБ
     taper_hi       — второй (поверх band_taper_oct) спад у верхней
                      границы полосы, октав
+    env            — LPC-огибающая кадров (frame_envelopes); если задана,
+                     провалы заполняются формантным прогнозом самого кадра
+    env_mode       — 'mod': tmax × env/env_tmax (уровень от tmax, структура
+                     от огибающей); 'replace'/'max' — режимы с якорем
+    cep_smooth     — если задан (квифренция, семплы), содержимое провалов
+                     ПОСЛЕ заливки заменяется цепстральной огибающей
+                     (снимает частотную рябь временно́го заимствования,
+                     уровень берётся у соседних уцелевших бинов)
     """
     out = mag.copy()
     nb, nt = mag.shape
@@ -138,6 +172,25 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
         quiet_cols = frame_db < (frame_db.max() + qmask_gate_db)
         tmax[:, quiet_cols] = tmax_q[:, quiet_cols]
 
+    # Формантный прогноз самого кадра. Сырая огибающая — без уровня
+    # (a[0]=1), якорим по p90 спектра КАДРА (не по уцелевшим: шинковщик
+    # съедает пики, уцелевшие не знают высоты съеденного).
+    if env is not None:
+        Db = 20.0 * np.log10(mag + EPS)
+        edb = 20.0 * np.log10(env + EPS)
+        off = np.percentile(Db, 90, axis=0) - np.percentile(edb, 90, axis=0)
+        env_s = env * 10.0 ** (off[None, :] / 20.0)
+        if env_mode == 'mod':
+            # Уровень от tmax (откалиброван), модуляция структуры — от
+            # огибающей кадра: tmax × env/env_tmax ≤ tmax.
+            env_t = maximum_filter1d(env_s, size=2 * tmask + 1, axis=1,
+                                     mode='nearest')
+            tmax = tmax * (env_s / (env_t + EPS))
+        elif env_mode == 'max':
+            tmax = np.maximum(tmax, env_s)
+        else:
+            tmax = env_s
+
     # Потолок по «водяному знаку» кадра: 90-й перцентиль уровня УЦЕЛЕВШИХ
     # бинов кадра (+ маржа). В речи p90 ≈ пики гармоник (полное
     # восстановление), в паузах p90 ≈ уровень шума (заливка тихая).
@@ -158,6 +211,18 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
     if harm_gate is not None:
         gain_soft = 1.0 + (gain_soft - 1.0) * harm_gate
     out[sel] = mag[sel] * gain_soft[sel]
+
+    if cep_smooth:
+        # Цепстральная огибающая залитого спектра: в провалах оставляем
+        # гладкую форму (уровень — у соседних бинов), рябь временно́го
+        # заимствования уходит. Квифренция > периода F0 (<400 Гц) и
+        # < периода формы (~500 Гц и выше) — форма остаётся, комб — нет.
+        nfft = 2 * (nb - 1)
+        c = np.fft.irfft(np.log(out + EPS), n=nfft, axis=0)
+        q = int(cep_smooth)
+        c[q + 1:nfft - q] = 0.0
+        envc = np.exp(np.fft.rfft(c, n=nfft, axis=0)[:nb].real)
+        out[sel] = envc[sel]
 
     g_db = 20 * np.log10(gain[sel] + EPS)
     stats = {
