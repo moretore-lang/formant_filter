@@ -6,4 +6,4 @@ out/regen/
 out/*.png
 *.log
 
-out/listen/
+# out/listen/ отслеживается: wav-набор нужен для прослушивания в VS Code
