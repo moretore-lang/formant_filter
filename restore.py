@@ -14,11 +14,13 @@ restore.py — восстановление речи, повреждённой s
     временной максимум.
 
 Метрики (STOI/ESTOI относительно original_voice.mp3):
-    damaged 0.306 / 0.232  ->  v12 0.443 / 0.253  ->  v14 0.523 / 0.330
-    лучшие старые версии (v4-v11): <= 0.306 / 0.232
+    damaged 0.306 / 0.232  ->  v14 0.523 / 0.330  ->  v15 0.452 / 0.375
+    v15: паузы -31.9 дБ (эталон -32.9, v14 был -12.3), warble 19.0
+    (эталон 22.3), log-mel 13.1 (v14 15.9), corr 0.779 (v14 0.668).
+    Лучшие старые версии (v4-v11): <= 0.306 / 0.232.
 
 Использование:
-  python restore.py damaged_voice.wav restored_voice_v14.wav
+  python restore.py damaged_voice.wav restored_voice_v15.wav
   python restore.py damaged_voice.wav out/test.wav --thr 20 --tmask 100 --plot
 """
 
@@ -80,7 +82,9 @@ def harmonic_gate(f0, nb, nt, sr, n_fft, width_frac=0.45):
 
 def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                       band_taper_oct=1.0, sr=44100, gate_db=-60.0,
-                      harm_gate=None):
+                      harm_gate=None,
+                      qmask_gate_db=None, qmask_tmask=64,
+                      p90_cap_db=None, p90_pct=90, taper_hi=2.0):
     """
     Провал заполняется локальным максимумом по времени.
 
@@ -90,6 +94,13 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
     band_taper_oct — плавный спад усиления за границами полосы, октав.
                      Без него на границе полосы слышна ступенька.
     gate_db        — кадры тише (max - |gate_db|) дБ не трогаем
+    qmask_gate_db  — кадры тише (max + qmask_gate_db) дБ заимствуют
+                     коротким окном ±qmask_tmask (не тянут речь из
+                     далёких громких кадров → паузы не шумят)
+    p90_cap_db     — потолок заливки: водяной знак кадра (p90-й
+                     перцентиль УЦЕЛЕВШИХ бинов) + маржа p90_cap_db, дБ
+    taper_hi       — второй (поверх band_taper_oct) спад у верхней
+                     границы полосы, октав
     """
     out = mag.copy()
     nb, nt = mag.shape
@@ -103,6 +114,11 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
     )
     w = np.where(freqs > hi * 2 ** band_taper_oct, 0.0, w)
     w = np.where(freqs < lo / 2 ** band_taper_oct, 0.0, w)
+    if taper_hi > 0:
+        w = w * np.clip(1.0 - np.log2(np.maximum(freqs, 1.0) / hi)
+                        / taper_hi, 0.0, 1.0)
+    else:
+        w = w * (freqs <= hi)
 
     sel = notch & (w[:, None] > 0)
     frame_db = 20.0 * np.log10(np.mean(mag, axis=0) + EPS)
@@ -113,6 +129,28 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                      'p95_gain_db': 0.0}
 
     tmax = maximum_filter1d(mag, size=2 * tmask + 1, axis=1, mode='nearest')
+
+    # Тихие кадры: короткое окно заимствования, чтобы не тянуть энергию
+    # речи из далёких громких кадров (шум в паузах).
+    if qmask_gate_db is not None:
+        tmax_q = maximum_filter1d(mag, size=2 * qmask_tmask + 1, axis=1,
+                                  mode='nearest')
+        quiet_cols = frame_db < (frame_db.max() + qmask_gate_db)
+        tmax[:, quiet_cols] = tmax_q[:, quiet_cols]
+
+    # Потолок по «водяному знаку» кадра: 90-й перцентиль уровня УЦЕЛЕВШИХ
+    # бинов кадра (+ маржа). В речи p90 ≈ пики гармоник (полное
+    # восстановление), в паузах p90 ≈ уровень шума (заливка тихая).
+    if p90_cap_db is not None:
+        frame_p90 = np.empty(nt)
+        for t in range(nt):
+            m = ~sel[:, t]
+            frame_p90[t] = (np.percentile(mag[m, t], p90_pct)
+                            if m.sum() >= 10
+                            else np.percentile(mag[:, t], p90_pct))
+        frame_p90 = frame_p90 * (10.0 ** (p90_cap_db / 20.0))
+        tmax = np.minimum(tmax, frame_p90[None, :])
+
     gain = np.maximum(1.0, tmax / (mag + EPS))
 
     # усиление плавно гасится к границам полосы
@@ -271,11 +309,14 @@ def restore(input_path, output_path,
             n_fft=704, hop_length=176,
             method='tmax_harm',
             win=28, thr=18.0, tmask=140,
-            band=(150.0, 8000.0), band_taper_oct=2.0, harm_width=0.075,
+            band=(150.0, 8000.0), band_taper_oct=2.0, harm_width=0.25,
             fmin=75.0,
             gain_sigma_freq=0.0, gain_sigma_time=0.0,
             tilt_db_per_oct=0.0, tilt_from_hz=1000.0,
-            gate_db=-60.0, plot=False, verbose=True):
+            gate_db=-45.0,
+            qmask_gate_db=-30.0, qmask_tmask=64,
+            p90_cap_db=20.0,
+            plot=False, verbose=True):
     y, sr = librosa.load(input_path, sr=None, mono=True)
     if y.ndim > 1:
         y = librosa.to_mono(y)
@@ -308,7 +349,10 @@ def restore(input_path, output_path,
         mag_new, stats = fill_temporal_max(mag, notch, tmask=tmask, band=band,
                                            band_taper_oct=band_taper_oct,
                                            sr=sr, gate_db=gate_db,
-                                           harm_gate=hg)
+                                           harm_gate=hg,
+                                           qmask_gate_db=qmask_gate_db,
+                                           qmask_tmask=qmask_tmask,
+                                           p90_cap_db=p90_cap_db)
 
     if verbose:
         extra = f', гармоник: {stats["harmonics"]}' if 'harmonics' in stats else ''
@@ -403,7 +447,7 @@ def main():
     ap.add_argument('--band-high', type=float, default=8000.0)
     ap.add_argument('--band-taper', type=float, default=2.0,
                     help='плавный спад на границах полосы, октав')
-    ap.add_argument('--harm-width', type=float, default=0.075,
+    ap.add_argument('--harm-width', type=float, default=0.25,
                     help='ширина гармонического гребня в долях F0 (tmax_harm)')
     ap.add_argument('--fmin', type=float, default=75.0,
                     help='нижняя граница поиска F0, Гц')
@@ -411,7 +455,16 @@ def main():
     ap.add_argument('--sigma-time', type=float, default=0.0)
     ap.add_argument('--tilt', type=float, default=0.0,
                     help='подъём ВЧ, дБ/окт выше 1 кГц (для слуха, не для STOI)')
-    ap.add_argument('--gate-db', type=float, default=-60.0)
+    ap.add_argument('--gate-db', type=float, default=-45.0,
+                    help='кадры тише (max - |gate|) дБ не трогаем')
+    ap.add_argument('--qmask-gate', type=float, default=-30.0,
+                    help='тихие кадры (max + qmask) дБ: короткое окно '
+                         'заимствования (паузы не шумят); -999 — выкл.')
+    ap.add_argument('--qmask-tmask', type=int, default=64,
+                    help='полуокно заимствования тихих кадров, кадров')
+    ap.add_argument('--p90-cap', type=float, default=20.0,
+                    help='потолок заливки: p90 выживших бинов кадра + '
+                         'маржа, дБ; 999 — выкл.')
     ap.add_argument('--plot', action='store_true')
     ap.add_argument('--no-verbose', action='store_true')
     args = ap.parse_args()
@@ -428,6 +481,8 @@ def main():
             fmin=args.fmin,
             gain_sigma_freq=args.sigma_freq, gain_sigma_time=args.sigma_time,
             tilt_db_per_oct=args.tilt, gate_db=args.gate_db,
+            qmask_gate_db=args.qmask_gate, qmask_tmask=args.qmask_tmask,
+            p90_cap_db=args.p90_cap,
             plot=args.plot, verbose=not args.no_verbose)
 
 

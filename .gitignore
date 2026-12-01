@@ -1,5 +1,7 @@
 __pycache__/
 *.pyc
+.venv/
 out/*.wav
+out/regen/
 out/*.png
 *.log
