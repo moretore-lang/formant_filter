@@ -112,7 +112,9 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                       p90_cap_db=None, p90_pct=90, taper_hi=2.0,
                       env=None, env_mode='replace', cep_smooth=None,
                       hi_gate_db=None, hi_split_hz=None,
-                      p90_cap_loud_db=None, p90_loud_gate_db=-25.0):
+                      p90_cap_loud_db=None, p90_loud_gate_db=-25.0,
+                      cap_loud_p99_db=None, lvl_adapt=False,
+                      lvl_gamma=1.0):
     """
     Провал заполняется локальным максимумом по времени.
 
@@ -145,6 +147,15 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                      max + p90_loud_gate_db): p90 уцелевших в громком
                      кадре занижен (шилковщик съедает пики) — без
                      запаса срезаются формантные пики
+    cap_loud_p99_db — для громких кадров потолок поднимается до
+                     p99(tmax)+эта маржа: доминирующие гармоники (топ-5
+                     пиков кадра) восстанавливаются до уровня tmax,
+                     а не срезаются водяным знаком уцелевших долин
+    lvl_adapt      — True: tmax масштабируется на уровень ТЕКУЩЕГО кадра
+                     отнаительно окна (L[t]/max_L): форма гребня — от
+                     временно́го максимума, громкость — мгновенная.
+                     Убирает «не тот громкостьный момент» на пиках и
+                     дополнительно гасит заливку в тихих кадрах
     """
     out = mag.copy()
     nb, nt = mag.shape
@@ -186,6 +197,15 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
         quiet_cols = frame_db < (frame_db.max() + qmask_gate_db)
         tmax[:, quiet_cols] = tmax_q[:, quiet_cols]
 
+    if lvl_adapt:
+        # громкость текущего кадра относительно максимума окна: форма —
+        # от tmax, уровень — мгновенный (доминирующие гармоники не берут
+        # громкость чужого момента). lvl_gamma < 1 — частичная адаптация.
+        lvl_w = maximum_filter1d(frame_db, size=2 * tmask + 1,
+                                 mode='nearest')
+        tmax = tmax * (10.0 ** (lvl_gamma * (frame_db - lvl_w) / 20.0))[
+            None, :]
+
     # Формантный прогноз самого кадра. Сырая огибающая — без уровня
     # (a[0]=1), якорим по p90 спектра КАДРА (не по уцелевшим: шинковщик
     # съедает пики, уцелевшие не знают высоты съеденного).
@@ -216,10 +236,15 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                             if m.sum() >= 10
                             else np.percentile(mag[:, t], p90_pct))
         margin = np.full(nt, float(p90_cap_db))
+        loud = frame_db >= frame_db.max() + p90_loud_gate_db
         if p90_cap_loud_db is not None:
-            loud = frame_db >= frame_db.max() + p90_loud_gate_db
             margin[loud] = float(p90_cap_loud_db)
         frame_p90 = frame_p90 * (10.0 ** (margin / 20.0))
+        if cap_loud_p99_db is not None:
+            cap_hi = (np.percentile(tmax, 99, axis=0)
+                      * 10.0 ** (cap_loud_p99_db / 20.0))
+            frame_p90 = np.where(loud, np.maximum(frame_p90, cap_hi),
+                                 frame_p90)
         tmax = np.minimum(tmax, frame_p90[None, :])
 
     gain = np.maximum(1.0, tmax / (mag + EPS))

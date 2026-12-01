@@ -104,6 +104,8 @@ def build(cfg):
                              thr=cfg.get('thr', 18.0))[0]
     hg = R.harmonic_gate(f0, nb, nt, c['sr'], N_FFT,
                          width_frac=cfg.get('harm_width', 0.25))
+    if cfg.get('no_hg'):
+        hg = None
     env = get_env(c) if cfg.get('fill_env') else None
 
     mag_new, stats = R.fill_temporal_max(
@@ -122,7 +124,10 @@ def build(cfg):
         hi_gate_db=cfg.get('hi_gate_db'),
         hi_split_hz=cfg.get('hi_split_hz'),
         p90_cap_loud_db=cfg.get('p90_cap_loud_db'),
-        p90_loud_gate_db=cfg.get('p90_loud_gate_db', -25.0))
+        p90_loud_gate_db=cfg.get('p90_loud_gate_db', -25.0),
+        cap_loud_p99_db=cfg.get('cap_loud_p99_db'),
+        lvl_adapt=cfg.get('lvl_adapt', False),
+        lvl_gamma=cfg.get('lvl_gamma', 1.0))
 
     a = librosa.istft(mag_new * phase, hop_length=HOP, win_length=N_FFT,
                       window='hann', center=True, length=len(c['y']))
@@ -274,6 +279,20 @@ CASES = {
                       hi_split_hz=400.0, out_tilt_db=3.0),
     'N13 tilt5': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
                       hi_split_hz=400.0, out_tilt_db=5.0),
+    # ---- доминирующие гармоники: кап громкого кадра от p99(tmax)
+    'D1 p99+6': dict(cap_loud_p99_db=6.0),
+    'D2 p99+6hg28': dict(cap_loud_p99_db=6.0, hi_gate_db=-28.0,
+                         hi_split_hz=400.0),
+    'D3 p99+0': dict(cap_loud_p99_db=0.0),
+    # форма от tmax, громкость от текущего кадра
+    'D4 lvl': dict(cap_loud_p99_db=6.0, lvl_adapt=True),
+    'D5 lvlhg28': dict(cap_loud_p99_db=6.0, lvl_adapt=True,
+                       hi_gate_db=-28.0, hi_split_hz=400.0),
+    # частичная адаптация уровня (между D1 и D4)
+    'D6 g035': dict(cap_loud_p99_db=6.0, lvl_adapt=True, lvl_gamma=0.35),
+    'D7 g06': dict(cap_loud_p99_db=6.0, lvl_adapt=True, lvl_gamma=0.6),
+    # без гармонической маски: не врёт ли неверный f0 по пикам
+    'D8 nohg': dict(cap_loud_p99_db=6.0, no_hg=True),
 }
 
 

@@ -27,6 +27,15 @@ CASES = {
     '3_S32': dict(tmask=32),
     '4_S64': dict(tmask=64),
     '5_C1cep90': dict(cep_smooth=90),
+    '6_N1hg28': dict(hi_gate_db=-28.0, hi_split_hz=400.0),
+    '7_N2hg35': dict(hi_gate_db=-35.0, hi_split_hz=400.0),
+    '8_N7c26L': dict(p90_cap_loud_db=26.0),
+    '9_N8c26Lhg28': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                         hi_split_hz=400.0),
+    '10_N12tilt3': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                        hi_split_hz=400.0, out_tilt_db=3.0),
+    '11_N13tilt5': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                        hi_split_hz=400.0, out_tilt_db=5.0),
 }
 for name, ov in CASES.items():
     cfg = dict(h.BASE, **ov)
