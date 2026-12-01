@@ -16,9 +16,10 @@ spec.loader.exec_module(h)
 
 import soundfile as sf  # noqa: E402
 
-os.makedirs('out/listen', exist_ok=True)
-shutil.copy('original_voice.mp3', 'out/listen/0_original.mp3')
-shutil.copy('damaged_voice.wav', 'out/listen/0_damaged.wav')
+OUT = 'out/listen/актуальные'
+os.makedirs(OUT, exist_ok=True)
+shutil.copy('original_voice.mp3', f'{OUT}/0_original.mp3')
+shutil.copy('damaged_voice.wav', f'{OUT}/0_damaged.wav')
 
 CASES = {
     '1_v15': dict(),
@@ -30,7 +31,7 @@ CASES = {
 for name, ov in CASES.items():
     cfg = dict(h.BASE, **ov)
     a, info = h.build(cfg)
-    path = f'out/listen/{name}.wav'
+    path = f'{OUT}/{name}.wav'
     sf.write(path, a, h.SR)
     print(f'[ok] {path}  filled={info["filled"]:.3f}', flush=True)
-print('готово: out/listen/')
+print(f'готово: {OUT}/')
