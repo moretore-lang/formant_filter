@@ -118,10 +118,25 @@ def build(cfg):
         p90_cap_db=cfg.get('p90_cap_db'),
         taper_hi=cfg.get('taper_hi', 2.0),
         env=env, env_mode=cfg.get('fill_env') or 'replace',
-        cep_smooth=cfg.get('cep_smooth'))
+        cep_smooth=cfg.get('cep_smooth'),
+        hi_gate_db=cfg.get('hi_gate_db'),
+        hi_split_hz=cfg.get('hi_split_hz'),
+        p90_cap_loud_db=cfg.get('p90_cap_loud_db'),
+        p90_loud_gate_db=cfg.get('p90_loud_gate_db', -25.0))
 
     a = librosa.istft(mag_new * phase, hop_length=HOP, win_length=N_FFT,
                       window='hann', center=True, length=len(c['y']))
+    tilt = cfg.get('out_tilt_db')
+    if tilt:
+        # выходной баланс: подъём 400-4000 (голос) относительно баса/шипа
+        S = librosa.stft(a, n_fft=1024, hop_length=256)
+        f = librosa.fft_frequencies(sr=c['sr'], n_fft=1024)
+        g = np.clip(np.log2(np.maximum(f, 1.0) / 300.0) / 1.5, 0.0, 1.0)
+        g = g * np.clip(1.0 - np.log2(np.maximum(f, 1.0) / 6000.0) / 2.0,
+                        0.0, 1.0)
+        a = librosa.istft(S * (10.0 ** (tilt * g / 20.0))[ :, None],
+                          hop_length=256, win_length=1024, window='hann',
+                          center=True, length=len(a))
     peak = np.max(np.abs(a))
     if peak > 0:
         a = a / peak * 0.95
@@ -233,6 +248,32 @@ CASES = {
     # цепстральная огибающая поверх заливки v15 (без ряби)
     'C1 cep90': dict(cep_smooth=90),
     'C2 cep60': dict(cep_smooth=60),
+    # ---- v16-шум: верх только в громких кадрах, чувствительный детектор
+    'N1 hg28': dict(hi_gate_db=-28.0, hi_split_hz=400.0),
+    'N2 hg35': dict(hi_gate_db=-35.0, hi_split_hz=400.0),
+    'N3 t12hg28': dict(thr=12.0, hi_gate_db=-28.0, hi_split_hz=400.0),
+    'N4 c26hg28': dict(p90_cap_db=26.0, hi_gate_db=-28.0,
+                       hi_split_hz=400.0),
+    'N5 c24hg28': dict(p90_cap_db=24.0, hi_gate_db=-28.0,
+                       hi_split_hz=400.0),
+    'N6 c26hg28t128': dict(p90_cap_db=26.0, hi_gate_db=-28.0,
+                           hi_split_hz=400.0, tmask=128),
+    # адаптивный кап: +26 только в громких кадрах (формантные пики)
+    'N7 c26L': dict(p90_cap_loud_db=26.0),
+    'N8 c26Lhg28': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                        hi_split_hz=400.0),
+    'N9 c30Lhg28': dict(p90_cap_loud_db=30.0, hi_gate_db=-28.0,
+                        hi_split_hz=400.0),
+    # длинное окно против «застрявших» формантных провалов в гласных
+    'N10 t256': dict(tmask=256, p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                     hi_split_hz=400.0),
+    'N11 t400': dict(tmask=400, p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                     hi_split_hz=400.0),
+    # N8 + выходной тilt: голос вперёд относительно баса
+    'N12 tilt3': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                      hi_split_hz=400.0, out_tilt_db=3.0),
+    'N13 tilt5': dict(p90_cap_loud_db=26.0, hi_gate_db=-28.0,
+                      hi_split_hz=400.0, out_tilt_db=5.0),
 }
 
 
