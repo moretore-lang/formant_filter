@@ -110,7 +110,9 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                       harm_gate=None,
                       qmask_gate_db=None, qmask_tmask=64,
                       p90_cap_db=None, p90_pct=90, taper_hi=2.0,
-                      env=None, env_mode='replace', cep_smooth=None):
+                      env=None, env_mode='replace', cep_smooth=None,
+                      hi_gate_db=None, hi_split_hz=None,
+                      p90_cap_loud_db=None, p90_loud_gate_db=-25.0):
     """
     Провал заполняется локальным максимумом по времени.
 
@@ -135,6 +137,14 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
                      ПОСЛЕ заливки заменяется цепстральной огибающей
                      (снимает частотную рябь временно́го заимствования,
                      уровень берётся у соседних уцелевших бинов)
+    hi_gate_db     — вместе с hi_split_hz: бины ВЫШЕ split_hz заливаются
+                     только в кадрах тише (max + hi_gate_db) дБ — паузы и
+                     мягкая речь не получают верхний шум заимствованием
+    hi_split_hz    — граница (Гц) верхней зоны hi_gate (обычно 400)
+    p90_cap_loud_db — маржа капа для ГРОМКИХ кадров (frame_db ≥
+                     max + p90_loud_gate_db): p90 уцелевших в громком
+                     кадре занижен (шилковщик съедает пики) — без
+                     запаса срезаются формантные пики
     """
     out = mag.copy()
     nb, nt = mag.shape
@@ -157,6 +167,10 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
     sel = notch & (w[:, None] > 0)
     frame_db = 20.0 * np.log10(np.mean(mag, axis=0) + EPS)
     sel[:, frame_db < frame_db.max() + gate_db] = False
+    if hi_gate_db is not None and hi_split_hz is not None:
+        hi = freqs >= hi_split_hz
+        bad = frame_db < frame_db.max() + hi_gate_db
+        sel[hi[:, None] & bad[None, :]] = False
 
     if not sel.any():
         return out, {'bins': 0, 'frac': 0.0, 'median_gain_db': 0.0,
@@ -201,7 +215,11 @@ def fill_temporal_max(mag, notch, tmask=24, band=(150.0, 8000.0),
             frame_p90[t] = (np.percentile(mag[m, t], p90_pct)
                             if m.sum() >= 10
                             else np.percentile(mag[:, t], p90_pct))
-        frame_p90 = frame_p90 * (10.0 ** (p90_cap_db / 20.0))
+        margin = np.full(nt, float(p90_cap_db))
+        if p90_cap_loud_db is not None:
+            loud = frame_db >= frame_db.max() + p90_loud_gate_db
+            margin[loud] = float(p90_cap_loud_db)
+        frame_p90 = frame_p90 * (10.0 ** (margin / 20.0))
         tmax = np.minimum(tmax, frame_p90[None, :])
 
     gain = np.maximum(1.0, tmax / (mag + EPS))
