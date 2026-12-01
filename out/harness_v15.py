@@ -80,6 +80,19 @@ def ctx():
     return CACHE
 
 
+ENV_CACHE = {}
+
+
+def get_env(c):
+    """LPC-огибающие кадров (кэшируются, считаются один раз)."""
+    if 'env' not in ENV_CACHE:
+        log('LPC-огибающие кадров…')
+        ENV_CACHE['env'] = R.frame_envelopes(c['y'], c['sr'], N_FFT, HOP,
+                                             order=24)
+        log(f'готово: env {ENV_CACHE["env"].shape}')
+    return ENV_CACHE['env']
+
+
 # ---------------------------------------------------------------- конфиг
 def build(cfg):
     """Заливка по конфигу — те же функции restore.py, без записи wav."""
@@ -91,6 +104,7 @@ def build(cfg):
                              thr=cfg.get('thr', 18.0))[0]
     hg = R.harmonic_gate(f0, nb, nt, c['sr'], N_FFT,
                          width_frac=cfg.get('harm_width', 0.25))
+    env = get_env(c) if cfg.get('fill_env') else None
 
     mag_new, stats = R.fill_temporal_max(
         mag, notch,
@@ -102,7 +116,9 @@ def build(cfg):
         qmask_gate_db=cfg.get('qmask_gate_db'),
         qmask_tmask=cfg.get('qmask_tmask', 64),
         p90_cap_db=cfg.get('p90_cap_db'),
-        taper_hi=cfg.get('taper_hi', 2.0))
+        taper_hi=cfg.get('taper_hi', 2.0),
+        env=env, env_mode=cfg.get('fill_env') or 'replace',
+        cep_smooth=cfg.get('cep_smooth'))
 
     a = librosa.istft(mag_new * phase, hop_length=HOP, win_length=N_FFT,
                       window='hann', center=True, length=len(c['y']))
@@ -206,6 +222,17 @@ CASES = {
         dict(p90_cap_db=24.0, qmask_tmask=32, harm_width=0.3),
     'p90s+24 hw0.25 g40 q30t32':
         dict(p90_cap_db=24.0, qmask_tmask=32, gate_db=-40.0),
+    # ---- v16-кандидаты на разборчивость (слушать!):
+    # короткое окно заимствования — свежесть переходов/взрывных
+    'S16': dict(tmask=16),
+    'S32': dict(tmask=32),
+    'S64': dict(tmask=64),
+    # LPC-огибающая кадра — структура формы, уровень от tmax
+    'E1 env': dict(fill_env='mod'),
+    'E2 envrep': dict(fill_env='replace', p90_cap_db=None),
+    # цепстральная огибающая поверх заливки v15 (без ряби)
+    'C1 cep90': dict(cep_smooth=90),
+    'C2 cep60': dict(cep_smooth=60),
 }
 
 
