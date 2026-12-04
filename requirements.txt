@@ -12,3 +12,4 @@ pystoi>=0.4
 # Если нужен — поставить вручную на Python 3.11/3.12:
 #   pip install pesq
 # evaluate.py работает и без него.
+streamlit>=1.40
