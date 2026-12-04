@@ -19,8 +19,8 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QFormLayout, QScrollArea, QComboBox,
-    QPushButton, QLabel, QCheckBox, QSlider, QFileDialog, QTabWidget,
-    QMessageBox, QSizePolicy,
+    QPushButton, QLabel, QCheckBox, QSlider, QSpinBox, QDoubleSpinBox,
+    QFileDialog, QTabWidget, QMessageBox, QSizePolicy,
 )
 try:
     from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -51,7 +51,8 @@ class MainWindow(QMainWindow):
         self.sig.done.connect(self._on_done)
         self.sig.fail.connect(self._on_fail)
 
-        self.w = {}          # ключ → виджет параметра
+        self.w = {}          # ключ → слайдер параметра
+        self.spin = {}       # ключ → поле точного ввода
         self._scale = {}     # ключ → масштаб слайдера
         self.result = None   # байты восстановленного wav
         self.tmpdir = tempfile.mkdtemp(prefix="formant_qt_")
@@ -236,19 +237,32 @@ class MainWindow(QMainWindow):
         s.setRange(lo, hi)
         s.setSingleStep(step)
         s.setValue(int(round(WIDGET_DEFAULTS[key] * scale)))
-        v = QLabel()
-        v.setFixedWidth(46)
-        v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
-        def update(val=s.value(), s=s, v=v, fmt=fmt, scale=scale):
-            v.setText(fmt % (val / scale if scale != 1 else val))
+        # поле точного ввода, синхронизировано со слайдером в обе стороны
+        if scale != 1:
+            spin = QDoubleSpinBox()
+            spin.setRange(lo / scale, hi / scale)
+            spin.setDecimals(2)
+            spin.setSingleStep(step / scale if step > 1 else 0.01)
+            spin.setValue(WIDGET_DEFAULTS[key])
+        else:
+            spin = QSpinBox()
+            spin.setRange(lo, hi)
+            spin.setSingleStep(step)
+            spin.setValue(int(WIDGET_DEFAULTS[key]))
+        spin.setFixedWidth(78)
+        spin.setKeyboardTracking(False)  # значение — по Enter/смене фокуса
 
-        s.valueChanged.connect(update)
-        update(s.value())
+        s.valueChanged.connect(
+            lambda v, sp=spin, sc=scale:
+                sp.setValue(v / sc if sc != 1 else v))
+        spin.valueChanged.connect(
+            lambda v, sl=s, sc=scale: sl.setValue(int(round(v * sc))))
         hl.addWidget(s, stretch=1)
-        hl.addWidget(v)
+        hl.addWidget(spin)
         form.addRow(name, row)
         self.w[key] = s
+        self.spin[key] = spin
         self._scale[key] = scale
 
     def _add_check(self, form, key, name):
