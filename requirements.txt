@@ -13,3 +13,4 @@ pystoi>=0.4
 #   pip install pesq
 # evaluate.py работает и без него.
 streamlit>=1.40
+PySide6>=6.6
