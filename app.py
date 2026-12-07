@@ -18,7 +18,9 @@ from core import PRESETS, WIDGET_DEFAULTS
 SR = core.SR
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
-st.set_page_config(page_title="Восстановление речи", layout="wide")
+st.set_page_config(page_title="Analyzer",
+                   page_icon=os.path.join(core.ROOT, "icon.png"),
+                   layout="wide")
 
 
 def apply_preset():
@@ -32,8 +34,9 @@ for _k, _v in WIDGET_DEFAULTS.items():
     st.session_state.setdefault(f"p_{_k}", _v)
 
 # ---------------------------------------------------------------- UI
-st.title("Восстановление речи после стирания формантных гармоник")
-st.caption("Конвейер restore.py: детектор дыр → временное заимствование → "
+st.title("Analyzer")
+st.caption("Восстановление речи после стирания формантных гармоник · "
+           "конвейер restore.py: детектор дыр → временное заимствование → "
            "ограничитель → гармоническая маска pYIN → ISTFT (нативная фаза)")
 
 with st.sidebar:
