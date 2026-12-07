@@ -93,6 +93,12 @@ python evaluate.py --ref original_voice.mp3 damaged_voice.wav restored_voice_v15
 .venv/bin/python app_qt.py
 ```
 
+Программа называется **Analyzer**: имя — заголовок окна и вкладки
+браузера, `icon.ico` — иконка окна, `icon.png` — фаварик веб-версии.
+Ярлык на рабочий стол с иконкой: запустите один раз `make_shortcut.bat`
+(создаст `Analyzer.lnk`). Без консоли запускаются `run_app.bat` (окно)
+и `run_web.bat` (браузер).
+
 В обоих: загрузка испорченной записи, пресеты серий (v15, S16/S32/S64,
 C1, N1–N13, D1/D2/D6), все параметры `restore.py` слайдерами, три
 спектрограммы, полосы речь/паузы, метрики STOI/ESTOI/паузы/warble,

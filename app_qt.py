@@ -15,7 +15,7 @@ import threading
 import numpy as np
 import soundfile as sf
 from PySide6.QtCore import Qt, QUrl, QObject, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QFormLayout, QScrollArea, QComboBox,
@@ -44,7 +44,9 @@ class WinSignals(QObject):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Восстановление речи — нативное приложение")
+        self.setWindowTitle("Analyzer")
+        self.setWindowIcon(QIcon(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "icon.ico")))
         self.resize(1420, 920)
         self.sig = WinSignals()
         self.sig.stage.connect(self._on_stage)
