@@ -76,7 +76,7 @@ class MainWindow(QMainWindow):
 
         # ---- левая колонка: запись, пресет, параметры
         left = QWidget()
-        left.setFixedWidth(350)
+        left.setFixedWidth(400)
         lv = QVBoxLayout(left)
 
         grp_file = QGroupBox("Запись")
@@ -252,7 +252,7 @@ class MainWindow(QMainWindow):
             spin.setRange(lo, hi)
             spin.setSingleStep(step)
             spin.setValue(int(WIDGET_DEFAULTS[key]))
-        spin.setFixedWidth(78)
+        spin.setFixedWidth(74)
         spin.setKeyboardTracking(False)  # значение — по Enter/смене фокуса
 
         s.valueChanged.connect(
@@ -445,10 +445,127 @@ def ensure_fonts(app):
         QFontDatabase.addApplicationFont(ttf)
 
 
+def install_dark_theme(app):
+    """Тёмное оформление в стиле референса: панели #262626, фон #1b1b1b,
+    синий акцент #2f7be0, серые кнопки, светлый текст."""
+    from PySide6.QtGui import QPalette, QColor
+
+    pal = QPalette()
+    pal.setColor(QPalette.Window, QColor("#1b1b1b"))
+    pal.setColor(QPalette.WindowText, QColor("#e6e6e6"))
+    pal.setColor(QPalette.Base, QColor("#1f1f1f"))
+    pal.setColor(QPalette.AlternateBase, QColor("#262626"))
+    pal.setColor(QPalette.ToolTipBase, QColor("#262626"))
+    pal.setColor(QPalette.ToolTipText, QColor("#e6e6e6"))
+    pal.setColor(QPalette.Text, QColor("#e6e6e6"))
+    pal.setColor(QPalette.Button, QColor("#262626"))
+    pal.setColor(QPalette.ButtonText, QColor("#e6e6e6"))
+    pal.setColor(QPalette.BrightText, QColor("#ff6b6b"))
+    pal.setColor(QPalette.Link, QColor("#2f7be0"))
+    pal.setColor(QPalette.Highlight, QColor("#2f7be0"))
+    pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor("#777777"))
+    pal.setColor(QPalette.Disabled, QPalette.WindowText, QColor("#777777"))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#777777"))
+    app.setPalette(pal)
+
+    check = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "check.png")
+    check = check.replace("\\", "/")
+    app.setStyleSheet(f"""
+        QWidget {{ color: #e6e6e6; font-size: 12px; }}
+        QMainWindow {{ background: #1b1b1b; }}
+        QGroupBox {{
+            background: #262626; border: 1px solid #3a3a3a;
+            border-radius: 6px; margin-top: 10px; padding-top: 6px;
+        }}
+        QGroupBox::title {{
+            subcontrol-origin: margin; left: 10px; padding: 0 4px;
+            color: #bdbdbd;
+        }}
+        QPushButton {{
+            background: #3d3d3d; color: #e6e6e6;
+            border: 1px solid #4a4a4a; border-radius: 5px;
+            padding: 6px 12px;
+        }}
+        QPushButton:hover {{ background: #4a4a4a; }}
+        QPushButton:pressed {{ background: #2f7be0; }}
+        QPushButton:disabled {{ background: #2a2a2a; color: #777777; }}
+        QPushButton#run {{
+            background: #3d3d3d; font-weight: bold;
+        }}
+        QSlider {{ min-width: 80px; }}
+        QSlider::groove:horizontal {{
+            height: 6px; background: #4a4a4a; border-radius: 3px;
+        }}
+        QSlider::sub-page:horizontal {{
+            background: #2f7be0; border-radius: 3px;
+        }}
+        QSlider::handle:horizontal {{
+            background: #9a9a9a; width: 14px; margin: -5px 0;
+            border-radius: 7px;
+        }}
+        QSlider::handle:horizontal:hover {{ background: #c0c0c0; }}
+        QCheckBox {{ spacing: 6px; }}
+        QCheckBox::indicator {{
+            width: 16px; height: 16px; border-radius: 3px;
+            border: 1px solid #666666; background: #1f1f1f;
+        }}
+        QCheckBox::indicator:checked {{
+            background: #2f7be0; border-color: #2f7be0;
+            image: url({check});
+        }}
+        QCheckBox::indicator:hover {{ border-color: #2f7be0; }}
+        QComboBox {{
+            background: #1f1f1f; border: 1px solid #4a4a4a;
+            border-radius: 4px; padding: 4px 8px; color: #e6e6e6;
+        }}
+        QComboBox:hover {{ border-color: #2f7be0; }}
+        QComboBox QAbstractItemView {{
+            background: #262626; color: #e6e6e6;
+            selection-background-color: #2f7be0;
+            selection-color: #ffffff; border: 1px solid #4a4a4a;
+        }}
+        QSpinBox, QDoubleSpinBox {{
+            background: #1f1f1f; border: 1px solid #4a4a4a;
+            border-radius: 4px; padding: 2px 6px; color: #e6e6e6;
+        }}
+        QSpinBox:hover, QDoubleSpinBox:hover {{ border-color: #2f7be0; }}
+        QTabWidget::pane {{
+            border: 1px solid #3a3a3a; background: #1b1b1b;
+        }}
+        QTabBar::tab {{
+            background: #262626; color: #bdbdbd;
+            padding: 8px 16px; border: 1px solid #3a3a3a;
+            border-bottom: none;
+            border-top-left-radius: 5px; border-top-right-radius: 5px;
+        }}
+        QTabBar::tab:selected {{ background: #1b1b1b; color: #ffffff; }}
+        QTabBar::tab:hover {{ background: #333333; }}
+        QStatusBar {{ background: #161616; color: #bdbdbd; }}
+        QScrollArea {{ border: none; background: transparent; }}
+        QScrollBar:vertical {{
+            background: #1b1b1b; width: 12px; border: none;
+        }}
+        QScrollBar::handle:vertical {{
+            background: #444444; border-radius: 6px; min-height: 30px;
+        }}
+        QScrollBar::handle:vertical:hover {{ background: #5a5a5a; }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+            height: 0;
+        }}
+        QToolTip {{
+            background: #262626; color: #e6e6e6;
+            border: 1px solid #4a4a4a; padding: 4px;
+        }}
+    """)
+
+
 def main():
     app = QApplication(sys.argv)
     ensure_fonts(app)
     app.setStyle("Fusion")
+    install_dark_theme(app)
     win = MainWindow()
     win.show()
     return app.exec()
