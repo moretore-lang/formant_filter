@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Нативное десктопное приложение «Восстановление речи» (PySide6).
+"""Нативное десктопное приложение Analyzer (PySide6).
 
-Тот же конвейер, что и в веб-версии (app.py): ядро — модуль core.py.
-Пресеты серий, все параметры restore.py, спектрограммы, полосы,
-метрики, A/B-прослушивание, экспорт WAV.
+Одна кнопка работает в двух режимах — режим определяется именем файла:
+  * в имени есть «damaged» → запись испорчена → «▶ Починить»;
+  * «damaged» нет → чистая запись → «▶ Испортить» (создаётся
+    <имя>_damaged.wav, он становится текущим, интерфейс перерисовывается).
+Метрики и «Оригинал» считаются относительно чистой записи пары.
+
+Ядро — модуль core.py (общий с веб-версией app.py).
 
 Запуск:  .venv/bin/python app_qt.py
 """
@@ -41,6 +45,19 @@ class WinSignals(QObject):
     fail = Signal(str)
 
 
+def _draw_placeholder(fig, title):
+    """Пустая спектрограмма — прочерк, данных ещё нет."""
+    fig.clf()
+    ax = fig.add_subplot(111)
+    ax.text(0.5, 0.5, "—", transform=ax.transAxes, ha="center",
+            va="center", fontsize=26, color="#8a8a8a")
+    ax.set_title(title, fontsize=10, color="#8a8a8a")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for sp in ax.spines.values():
+        sp.set_color("#3a3a3a")
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -58,15 +75,57 @@ class MainWindow(QMainWindow):
         self._scale = {}     # ключ → масштаб слайдера
         self.result = None   # байты восстановленного wav
         self.tmpdir = tempfile.mkdtemp(prefix="formant_qt_")
-        self.paths = {}
-        self.damaged_path = core.DEF_PATH
+        self.paths = {}      # ключ → временный wav для плеера
+
+        # текущая запись: путь, байты, чистый эталон пары
+        self.current_path = core.DEF_PATH
         with open(core.DEF_PATH, "rb") as fh:
-            self.damaged = fh.read()
+            self.current_bytes = fh.read()
+        self.ref_path = core.find_reference(self.current_path)
 
         self._build_ui()
         self._load_preset(0)
-        # автозапуск при старте, как в веб-версии
+        self._sync_mode_ui()
+        # автозапуск при старте (damaged_voice.wav → сразу восстановление)
         self._run()
+
+    # ------------------------------------------------------------ режим
+    @property
+    def mode(self):
+        """damaged — запись испорчена (восстанавливаем); clean — чистая."""
+        return ("damaged" if core.is_damaged_name(self.current_path)
+                else "clean")
+
+    def _sync_mode_ui(self):
+        """Перерисовать элементы под текущую запись."""
+        name = os.path.basename(self.current_path)
+        self.lbl_file.setText(name)
+        self.lbl_file.setToolTip(self.current_path)
+        if self.mode == "damaged":
+            self.btn_run.setText("▶  Починить")
+            self.lbl_mode.setText(
+                "режим: восстановление · эталон: "
+                + os.path.basename(self.ref_path))
+            self.grp_par.setEnabled(True)
+            self.combo.setEnabled(True)
+        else:
+            out = os.path.basename(
+                core.damaged_path_for(self.current_path))
+            self.btn_run.setText("▶  Испортить")
+            self.lbl_mode.setText(
+                "режим: порча · будет создан файл " + out)
+            # параметры restore.py при порче не участвуют
+            self.grp_par.setEnabled(False)
+            self.combo.setEnabled(False)
+
+    def _set_current(self, path, data, ref_path=None):
+        """Сменить текущую запись и очистить результаты."""
+        self.current_path = path
+        self.current_bytes = data
+        self.ref_path = ref_path or core.find_reference(path)
+        self.result = None
+        self.paths = {}
+        self._sync_mode_ui()
 
     # ------------------------------------------------------------ UI
     def _build_ui(self):
@@ -84,9 +143,12 @@ class MainWindow(QMainWindow):
         btn_open = QPushButton("Открыть файл…")
         btn_open.clicked.connect(self._open_file)
         gf.addWidget(btn_open)
-        self.lbl_file = QLabel(os.path.basename(self.damaged_path))
+        self.lbl_file = QLabel(os.path.basename(self.current_path))
         self.lbl_file.setWordWrap(True)
         gf.addWidget(self.lbl_file)
+        self.lbl_mode = QLabel("")
+        self.lbl_mode.setWordWrap(True)
+        gf.addWidget(self.lbl_mode)
         lv.addWidget(grp_file)
 
         grp_p = QGroupBox("Пресет серий")
@@ -106,8 +168,8 @@ class MainWindow(QMainWindow):
         self.lbl_stage.setWordWrap(True)
         lv.addWidget(self.lbl_stage)
 
-        grp_par = QGroupBox("Параметры restore.py")
-        form = QFormLayout(grp_par)
+        self.grp_par = QGroupBox("Параметры restore.py")
+        form = QFormLayout(self.grp_par)
         self._add_slider(form, "tmask", "Окно заимствования, кадров",
                          8, 400)
         self._add_slider(form, "thr", "Порог детектора, дБ", 8, 30)
@@ -137,7 +199,7 @@ class MainWindow(QMainWindow):
                          40, 160)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setWidget(grp_par)
+        scroll.setWidget(self.grp_par)
         lv.addWidget(scroll, stretch=1)
 
         # ---- правая часть: вкладки
@@ -169,8 +231,8 @@ class MainWindow(QMainWindow):
         res_page = QWidget()
         rv = QVBoxLayout(res_page)
 
-        grp_m = QGroupBox("Метрики (оригинал: STOI/ESTOI 1.0000, "
-                          "паузы −32,9 дБ, warble 22,3 дБ)")
+        grp_m = QGroupBox("Метрики относительно чистой записи "
+                          "(эталон: STOI/ESTOI 1.0000)")
         grid = QGridLayout(grp_m)
         grid.setHorizontalSpacing(18)
         hdr = ["", "Значение", "Δ к испорченному"]
@@ -302,40 +364,72 @@ class MainWindow(QMainWindow):
     # --------------------------------------------------------- действия
     def _open_file(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Открыть испорченную запись", "",
+            self, "Открыть запись (чистую или damaged)", "",
             "Аудио (*.wav *.mp3 *.flac *.ogg);;Все (*)")
         if not path:
             return
-        self.damaged_path = path
         with open(path, "rb") as fh:
-            self.damaged = fh.read()
-        self.lbl_file.setText(os.path.basename(path))
-        self.result = None
-        self._run()
+            data = fh.read()
+        self._set_current(path, data)
+        if self.mode == "damaged":
+            self._run()                      # сразу восстанавливаем
+        else:
+            self._render_empty()
+            self.lbl_stage.setText("")
+            self.statusBar().showMessage(
+                "Чистая запись — нажмите «Испортить»")
 
     def _run(self):
         params = self.get_params()
         self.btn_run.setEnabled(False)
         self.lbl_stage.setText("Запуск…")
-        threading.Thread(target=self._worker,
-                         args=(self.damaged, params),
-                         daemon=True).start()
+        if self.mode == "clean":
+            threading.Thread(target=self._worker_damage,
+                             args=(self.current_bytes,
+                                   self.current_path),
+                             daemon=True).start()
+        else:
+            threading.Thread(target=self._worker_restore,
+                             args=(self.current_bytes, params,
+                                   self.ref_path),
+                             daemon=True).start()
 
-    def _worker(self, damaged, params):
+    def _worker_restore(self, damaged, params, ref_path):
         try:
             out = core.restore_bytes(damaged, params,
                                      progress=self.sig.stage.emit)
             self.sig.stage.emit("Метрики и графика…")
-            m = core.perceptual_metrics(out)
-            md = core.perceptual_metrics(damaged)
-            b = core.bundle()
+            m = core.perceptual_metrics(out, ref_path)
+            md = core.perceptual_metrics(damaged, ref_path)
+            b = core.bundle(ref_path)
             y_ref, y_dam = b["y"], core.load_audio(damaged)
             y_res = core.load_audio(out)
             specs = tuple(core.db_spec(y)
                           for y in (y_ref, y_dam, y_res))
             ref_max = float(np.max(specs[0]))
-            self.sig.done.emit(dict(restored=out, m=m, md=md,
-                                    specs=specs, ref_max=ref_max))
+            self.sig.done.emit(dict(kind="restore", restored=out,
+                                    m=m, md=md, specs=specs,
+                                    ref_max=ref_max))
+        except Exception as ex:  # noqa: BLE001
+            self.sig.fail.emit(str(ex))
+
+    def _worker_damage(self, clean_bytes, clean_path):
+        try:
+            out = core.damage_bytes(clean_bytes,
+                                    progress=self.sig.stage.emit)
+            self.sig.stage.emit("Сохранение испорченной копии…")
+            out_path = core.damaged_path_for(clean_path)
+            with open(out_path, "wb") as fh:
+                fh.write(out)
+            md = core.perceptual_metrics(out, clean_path)
+            b = core.bundle(clean_path)
+            specs = (core.db_spec(b["y"]),
+                     core.db_spec(core.load_audio(out)), None)
+            ref_max = float(np.max(specs[0]))
+            self.sig.done.emit(dict(kind="damage", damaged=out,
+                                    path=out_path, md=md,
+                                    specs=specs, ref_max=ref_max,
+                                    ref_path=clean_path))
         except Exception as ex:  # noqa: BLE001
             self.sig.fail.emit(str(ex))
 
@@ -350,60 +444,119 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Ошибка: " + msg)
 
     def _on_done(self, res):
-        self.result = res["restored"]
-        b = core.bundle()
+        self.btn_run.setEnabled(True)
+        if res.get("kind") == "damage":
+            self._on_damage_done(res)
+        else:
+            self._on_restore_done(res)
 
-        # спектрограммы
+    def _on_restore_done(self, res):
+        self.result = res["restored"]
+        self._render(res["specs"], res["ref_max"],
+                     res["m"], res["md"],
+                     dam_bytes=self.current_bytes,
+                     res_bytes=self.result)
+        self.lbl_stage.setText("Готово")
+        self.statusBar().showMessage(
+            f"Готово · STOI {res['m']['stoi']:.4f} · "
+            f"ESTOI {res['m']['estoi']:.4f}")
+
+    def _on_damage_done(self, res):
+        # испорченная копия становится текущей записью
+        with open(res["path"], "rb") as fh:
+            data = fh.read()
+        self._set_current(res["path"], data,
+                          ref_path=res["ref_path"])
+        self._render(res["specs"], res["ref_max"],
+                     None, res["md"],
+                     dam_bytes=data, res_bytes=None)
+        self.lbl_stage.setText("Готово — запись испорчена")
+        self.statusBar().showMessage(
+            "Испорчено: " + os.path.basename(res["path"])
+            + " — нажмите «Починить»")
+
+    # --------------------------------------------------------- отрисовка
+    def _render_empty(self):
+        """Нет результатов: только чистая запись."""
+        b = core.bundle(self.ref_path
+                        if self.mode == "damaged" else self.current_bytes)
+        ref_db = core.db_spec(b["y"])
+        self._render((ref_db, None, None),
+                     float(np.max(ref_db)),
+                     None, None,
+                     dam_bytes=(self.current_bytes
+                                if self.mode == "damaged" else None),
+                     res_bytes=None)
+
+    def _render(self, specs, ref_max, m, md, dam_bytes, res_bytes):
+        b = core.bundle(self.ref_path if self.mode == "damaged"
+                        else self.current_bytes)
+
+        # спектрограммы (None → прочерк)
         titles = ("Оригинал", "Испорченный", "Восстановленный")
         for fig, canvas, db, title in zip(self.spec_figs,
                                           self.spec_canvases,
-                                          res["specs"], titles):
-            core.draw_spectrogram(fig, db, title, res["ref_max"])
+                                          specs, titles):
+            if db is None:
+                _draw_placeholder(fig, title)
+            else:
+                core.draw_spectrogram(fig, db, title, ref_max)
             canvas.draw_idle()
 
         # полосы
-        core.draw_bands(self.fig_bands, res["specs"], b)
+        core.draw_bands(self.fig_bands, specs, b)
         self.canvas_bands.draw_idle()
 
         # метрики
-        m, md = res["m"], res["md"]
-        self.metric_labels["stoi"][0].setText(f"{m['stoi']:.4f}")
-        self.metric_labels["stoi"][1].setText(
-            f"{m['stoi'] - md['stoi']:+.4f}")
-        self.metric_labels["estoi"][0].setText(f"{m['estoi']:.4f}")
-        self.metric_labels["estoi"][1].setText(
-            f"{m['estoi'] - md['estoi']:+.4f}")
-        self.metric_labels["pause"][0].setText(f"{m['pause']:.1f}")
-        self.metric_labels["pause"][1].setText(
-            f"{m['pause'] - md['pause']:+.1f}")
-        self.metric_labels["warble"][0].setText(f"{m['warble']:.1f}")
-        self.metric_labels["warble"][1].setText(
-            f"{m['warble'] - md['warble']:+.1f}")
-        self.lbl_damaged.setText(
-            f"Испорчено: STOI {md['stoi']:.4f} / ESTOI "
-            f"{md['estoi']:.4f}")
+        self._render_metrics(m, md)
 
-        # временные файлы для плееров
+        # плееры
+        self.paths = {}
         p_orig = os.path.join(self.tmpdir, "orig.wav")
-        p_dam = os.path.join(self.tmpdir, "dam.wav")
-        p_res = os.path.join(self.tmpdir, "res.wav")
         sf.write(p_orig, b["y"], core.SR, format="WAV")
-        with open(p_dam, "wb") as fh:
-            fh.write(self.damaged)
-        with open(p_res, "wb") as fh:
-            fh.write(self.result)
-        self.paths = {"orig": p_orig, "dam": p_dam, "res": p_res}
-        if HAVE_MM:
-            for key in self.players:
-                self.play_buttons[key].setEnabled(True)
-        self.btn_export.setEnabled(True)
+        self.paths["orig"] = p_orig
+        if dam_bytes is not None:
+            p_dam = os.path.join(self.tmpdir, "dam.wav")
+            with open(p_dam, "wb") as fh:
+                fh.write(dam_bytes)
+            self.paths["dam"] = p_dam
+        if res_bytes is not None:
+            p_res = os.path.join(self.tmpdir, "res.wav")
+            with open(p_res, "wb") as fh:
+                fh.write(res_bytes)
+            self.paths["res"] = p_res
+        for key in ("orig", "dam", "res"):
+            self.play_buttons[key].setEnabled(
+                HAVE_MM and key in self.paths)
+        self.btn_export.setEnabled(res_bytes is not None)
 
-        self.btn_run.setEnabled(True)
-        self.lbl_stage.setText("Готово")
-        self.statusBar().showMessage(
-            f"Готово · STOI {m['stoi']:.4f} · ESTOI {m['estoi']:.4f}")
+    def _render_metrics(self, m, md):
+        def fmt(key, val):
+            return f"{val:.4f}" if key in ("stoi", "estoi") \
+                else f"{val:.1f}"
+
+        def dfmt(key, val):
+            return f"{val:+.4f}" if key in ("stoi", "estoi") \
+                else f"{val:+.1f}"
+
+        for key, (val, delta) in self.metric_labels.items():
+            if m is None:
+                val.setText("—")
+                delta.setText("—")
+            else:
+                val.setText(fmt(key, m[key]))
+                delta.setText(dfmt(key, m[key] - md[key])
+                             if md else "—")
+        if md:
+            self.lbl_damaged.setText(
+                f"Испорчено: STOI {md['stoi']:.4f} / ESTOI "
+                f"{md['estoi']:.4f}")
+        else:
+            self.lbl_damaged.setText("")
 
     def _toggle(self, key):
+        if key not in self.paths or key not in self.players:
+            return
         player = self.players[key]
         if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             player.stop()
@@ -417,8 +570,10 @@ class MainWindow(QMainWindow):
     def _export(self):
         if not self.result:
             return
+        default = (os.path.splitext(
+            os.path.basename(self.current_path))[0] + "_restored.wav")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Сохранить восстановленный WAV", "restored.wav",
+            self, "Сохранить восстановленный WAV", default,
             "WAV (*.wav)")
         if not path:
             return
@@ -521,6 +676,7 @@ def install_dark_theme(app):
             border-radius: 4px; padding: 4px 8px; color: #e6e6e6;
         }}
         QComboBox:hover {{ border-color: #2f7be0; }}
+        QComboBox:disabled {{ color: #777777; }}
         QComboBox QAbstractItemView {{
             background: #262626; color: #e6e6e6;
             selection-background-color: #2f7be0;
@@ -531,6 +687,7 @@ def install_dark_theme(app):
             border-radius: 4px; padding: 2px 6px; color: #e6e6e6;
         }}
         QSpinBox:hover, QDoubleSpinBox:hover {{ border-color: #2f7be0; }}
+        QGroupBox:disabled {{ color: #777777; }}
         QTabWidget::pane {{
             border: 1px solid #3a3a3a; background: #1b1b1b;
         }}
