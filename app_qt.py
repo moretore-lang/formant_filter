@@ -58,12 +58,20 @@ def _draw_placeholder(fig, title):
         sp.set_color("#3a3a3a")
 
 
+def app_icon():
+    """Иконка приложения: icon.ico, при неудаче загрузки — icon.png."""
+    base = os.path.dirname(os.path.abspath(__file__))
+    icon = QIcon(os.path.join(base, "icon.ico"))
+    if icon.isNull():
+        icon = QIcon(os.path.join(base, "icon.png"))
+    return icon
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Analyzer")
-        self.setWindowIcon(QIcon(os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "icon.ico")))
+        self.setWindowIcon(app_icon())
         self.resize(1420, 920)
         self.sig = WinSignals()
         self.sig.stage.connect(self._on_stage)
@@ -720,6 +728,7 @@ def install_dark_theme(app):
 
 def main():
     app = QApplication(sys.argv)
+    app.setWindowIcon(app_icon())   # панель задач: иконка процесса
     ensure_fonts(app)
     app.setStyle("Fusion")
     install_dark_theme(app)
