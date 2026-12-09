@@ -726,7 +726,23 @@ def install_dark_theme(app):
     """)
 
 
+def _set_appusermodelid():
+    """Windows: собственное имя приложения на панели задач.
+
+    Без него окна pythonw.exe (наше приложение, IDLE и т.п.) Windows
+    склеивает в одну кнопку со своей подписью и иконкой pythonw.
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "Moretore.Lang.Analyzer")
+        except Exception:
+            pass
+
+
 def main():
+    _set_appusermodelid()           # до создания окон
     app = QApplication(sys.argv)
     app.setWindowIcon(app_icon())   # панель задач: иконка процесса
     ensure_fonts(app)
