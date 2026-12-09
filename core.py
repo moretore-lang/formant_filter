@@ -12,6 +12,7 @@ import soundfile as sf
 from matplotlib.figure import Figure
 
 import restore as R
+import spectral_shredder as SH
 from evaluate import load as load_ref16
 from pystoi import stoi
 
@@ -65,11 +66,99 @@ def params_from_preset(name: str) -> dict:
     return vals
 
 
+# ----------------------------------------------------- режим / порча
+def is_damaged_name(path) -> bool:
+    """Есть ли 'damaged' в имени файла (регистронезависимо):
+    True — запись испорчена, её надо восстанавливать."""
+    return "damaged" in os.path.basename(path or "").lower()
+
+
+def damaged_path_for(clean_path: str) -> str:
+    """Путь для испорченной копии: X.* → X_damaged.wav (мы пишем wav)."""
+    stem, _ = os.path.splitext(clean_path)
+    return stem + "_damaged.wav"
+
+
+def find_reference(damaged_path: str) -> str:
+    """Чистая запись для испорченной: X_damaged.ext → X.ext;
+    если пары нет — общий эталон REF_PATH."""
+    if damaged_path:
+        stem, ext = os.path.splitext(damaged_path)
+        low = stem.lower()
+        for suf in ("_damaged", "-damaged", " damaged"):
+            if low.endswith(suf):
+                base = stem[: -len(suf)]
+                exts = dict.fromkeys((ext, ".wav", ".mp3",
+                                      ".flac", ".ogg"))
+                for e in exts:
+                    cand = base + e
+                    if os.path.isfile(cand):
+                        return cand
+    return REF_PATH
+
+
+def damage_bytes(data: bytes, progress=None) -> bytes:
+    """Порча чистой записи ТЕМ ЖЕ шреддером, что spectral_shredder.py
+    (STFT 512/hop 384, LPC 24, 8 гармоник × 8 формант, −60 дБ, ±5 бинов).
+    data — байты чистой записи; возвращает байты wav."""
+
+    def cb(msg):
+        if progress:
+            progress(msg)
+
+    y, sr = librosa.load(io.BytesIO(data), sr=None, mono=True)
+    cb("Шреддер: STFT…")
+    S = librosa.stft(y, n_fft=SH.N_FFT, hop_length=SH.HOP_LENGTH,
+                     win_length=SH.N_FFT, window="hann")
+    mag = np.abs(S).copy()
+    phase = np.angle(S)
+    frames = librosa.util.frame(y, frame_length=SH.N_FFT,
+                                hop_length=SH.HOP_LENGTH)
+    gain = 10 ** (SH.GAIN_REDUCTION_DB / 20.0)
+    n_frames = min(S.shape[1], frames.shape[1])
+    cb(f"Шреддер: LPC, {n_frames} кадров…")
+    for i in range(n_frames):
+        if progress and i % 900 == 0:
+            progress(f"Шреддер: кадр {i} / {n_frames}")
+        frame = frames[:, i]
+        if np.sum(frame ** 2) < 1e-8:
+            continue
+        envelope = SH.compute_lpc_envelope(frame, sr, SH.N_FFT,
+                                           SH.LPC_ORDER)
+        peaks = SH.find_formant_peaks(
+            envelope, sr, SH.N_FFT, num_formants=SH.NUM_FORMANTS,
+            min_freq=SH.MIN_FORMANT_FREQ, max_freq=SH.MAX_FORMANT_FREQ)
+        for fbin in peaks:
+            hbins = SH.find_harmonics_in_formant_region(
+                mag[:, i], fbin, SH.N_FFT,
+                num_harmonics=SH.NUM_HARMONICS,
+                neighborhood=SH.BIN_NEIGHBORHOOD)
+            for hbin in hbins:
+                mag[hbin, i] *= gain
+    cb("Шреддер: ISTFT…")
+    out = librosa.istft(mag * np.exp(1j * phase),
+                        hop_length=SH.HOP_LENGTH,
+                        win_length=SH.N_FFT, window="hann",
+                        length=len(y))
+    pk = np.max(np.abs(out))
+    if pk > 0:
+        out = out / pk * 0.95
+    buf = io.BytesIO()
+    sf.write(buf, out, sr, format="WAV")
+    return buf.getvalue()
+
+
 # --------------------------------------------------------------- данные
-@functools.lru_cache(maxsize=2)
-def bundle() -> dict:
-    """Оригинал: сигнал, речевые кадры, референс 16 кГц, тихие кадры."""
-    y, _ = librosa.load(REF_PATH, sr=None, mono=True)
+@functools.lru_cache(maxsize=8)
+def bundle(ref=REF_PATH) -> dict:
+    """Чистая запись: сигнал, речевые кадры, референс 16 кГц, тихие кадры.
+    ref — путь к чистой записи или её байты (загруженный файл)."""
+    if isinstance(ref, bytes):
+        y, _ = librosa.load(io.BytesIO(ref), sr=None, mono=True)
+        ref16 = librosa.load(io.BytesIO(ref), sr=16000, mono=True)[0]
+    else:
+        y, _ = librosa.load(ref, sr=None, mono=True)
+        ref16 = load_ref16(ref)
     y = y / np.max(np.abs(y)) * 0.95
     rms = librosa.feature.rms(y=y, frame_length=N_FFT, hop_length=HOP)[0]
     S = librosa.stft(y, n_fft=N_FFT, hop_length=HOP, win_length=N_FFT,
@@ -78,7 +167,6 @@ def bundle() -> dict:
     m = min(len(rms), mag.shape[1])
     speech = rms[:m] > np.percentile(rms[:m], 15)
     freqs = librosa.fft_frequencies(sr=SR, n_fft=N_FFT)
-    ref16 = load_ref16(REF_PATH)
     rms16 = librosa.feature.rms(y=ref16, hop_length=256)[0]
     quiet16 = rms16 < np.percentile(rms16, 15)
     return dict(y=y, speech=speech, freqs=freqs,
@@ -107,9 +195,9 @@ def db_spec(y) -> np.ndarray:
 
 
 @functools.lru_cache(maxsize=8)
-def perceptual_metrics(restored: bytes) -> dict:
-    """STOI, ESTOI, паузы, warble относительно оригинала."""
-    b = bundle()
+def perceptual_metrics(restored: bytes, ref=REF_PATH) -> dict:
+    """STOI, ESTOI, паузы, warble относительно чистой записи (ref)."""
+    b = bundle(ref)
     a16 = librosa.resample(load_audio(restored), orig_sr=SR,
                            target_sr=16000)
     ref16, q = b["ref16"], b["quiet16"]
@@ -231,8 +319,10 @@ def draw_bands(fig: Figure, specs, b):
     for ax, speech_on, title in ((ax1, True, "Речь"),
                                  (ax2, False, "Паузы")):
         lo = band_levels(ref_db, b, speech_on)
-        ld = band_levels(dam_db, b, speech_on)
-        lr = band_levels(res_db, b, speech_on)
+        ld = (band_levels(dam_db, b, speech_on)
+              if dam_db is not None else [np.nan] * 4)
+        lr = (band_levels(res_db, b, speech_on)
+              if res_db is not None else [np.nan] * 4)
         ax.bar(x - 0.25, lo, 0.25, label="оригинал")
         ax.bar(x, ld, 0.25, label="испорчен")
         ax.bar(x + 0.25, lr, 0.25, label="починен")
